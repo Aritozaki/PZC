@@ -1,2 +1,106 @@
 # PZC
-periodic connected 3PCF calculator using cuda.
+
+Periodic connected 3PCF calculator using CUDA.
+
+Brute-force connected three-point correlation function ζ(r1, r2, φ) for a
+periodic cubic box, on the GPU. DDD and DDR are counted from the catalogues;
+DRR and RRR are analytic.
+
+## Build
+
+```bash
+cmake -S . -B build -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build -j
+ctest --test-dir build --output-on-failure   # needs numpy
+```
+
+Set `CMAKE_CUDA_ARCHITECTURES` for your GPU (86 is the RTX 30 series). If nvcc
+rejects your compiler, add `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-10`.
+`-DZETA_BUILD_GPU=OFF` builds only the CPU test binary.
+
+## Run
+
+```bash
+./build/zeta3pcf --data data.txt --randoms random.txt --box 1000 \
+    --rmin 20 --rmax 140 --nr 12 --nphi 18 --out zeta.txt
+```
+
+Catalogues are text files with x, y, z in the first three columns (`#` starts a
+comment line). Add `--isosceles` to keep only r1 bin = r2 bin. `--rmax` must not
+exceed half the box. The calculation is in double precision.
+
+## Definitions
+
+A *configuration* is a vertex with an unordered pair of legs, the
+minimum-image vectors to the other two points. r1 ≤ r2 are the leg lengths and φ
+is the angle between them. Bins are linear: r in [rmin, rmax) with `nr` bins,
+φ in [0°, 180°] with `nphi` bins. Legs of zero length are ignored.
+
+**No double counting.** Triplets are visited once (i > j > k; strict, so a point
+is never used twice). Each of the three vertices then contributes at most once,
+to the bin with the legs sorted, b1 ≤ b2. On the diagonal b1 = b2, which holds
+the isosceles triangles, the two leg orders are the same entry. Only b1 ≤ b2 is
+written out. An equilateral triangle contributes three times, once per vertex,
+and the analytic counts follow the same convention.
+
+## Analytic DRR and RRR
+
+Put a vertex at the origin, with legs **a** and **b** to two points distributed
+uniformly in the volume V. Because rmax ≤ L/2, the ball of radius rmax does not
+overlap its periodic images, so the legs are ordinary vectors in ℝ³. Choose the
+polar axis of **b** along **a**:
+
+    d³a d³b = (4π a² da) (2π b² db sin φ dφ)
+
+Integrating over one bin and dividing by V² gives the probability for an ordered
+leg pair:
+
+    P = (V1/V) (V2/V) (cos φlo − cos φhi)/2,     Vn = 4π (r_hi³ − r_lo³)/3
+
+For unordered legs, both orders fall in the bin (b1, b2) when b1 ≠ b2, but the
+two orders are one and the same event set when b1 = b2. Per vertex this gives
+
+    f(b1, b2, φ) = s V1 V2 (cos φlo − cos φhi) / (2 V²),   s = 1 (b1 ≠ b2), 1/2 (b1 = b2)
+
+so that
+
+    RRR = N_R (N_R−1)(N_R−2) · f
+    DRR = 3 N_D · N_R (N_R−1) · f
+
+The 3 counts the data point at each of the three vertex types. All three give
+the same integral because the periodic box is translation invariant, so DRR is
+exact for any data distribution.
+
+This is the periodic-box method of Pearson & Samushia (2019,
+[arXiv:1903.09715](https://arxiv.org/abs/1903.09715)). They bin in the third
+side r3, which needs sphere-overlap volumes and a quadrature over r1. Binning
+in φ makes the integral factorise, so no quadrature is needed.
+
+## Estimator
+
+    ddd = DDD / [N_D (N_D−1)(N_D−2)]
+    ddr = DDR / [3 N_D (N_D−1) N_R]
+    drr = rrr = f
+
+    ζ = (ddd − 3 ddr + 3 drr − rrr) / rrr = (ddd − 3 ddr)/f + 2
+
+DDR is summed over all three vertex types (random point at the far end of
+either leg, or at the vertex). Each measures the two-point function of a
+different side, and all three are needed to remove the disconnected part.
+
+The output columns are
+`r1_lo r1_hi r2_lo r2_hi phi_lo phi_hi DDD DDR DRR RRR zeta`.
+
+## Cost
+
+| count | triplets visited |
+|---|---|
+| DDD | N_D³ / 6 |
+| DDR | N_D² N_R / 2 |
+
+No tree, grid or other approximation is used, so doubling both catalogues costs
+8 times as much. Work is split into short kernel launches (`--batch`); lower it
+if the driver watchdog kills the program.
+
+DDR carries the shot noise of your random catalogue while DRR and RRR do not.
+Check that ζ is stable as you increase N_R.
