@@ -30,7 +30,7 @@ const char* kUsage =
     "                --nr N --nphi N [--isosceles] [--out FILE] [--batch N]\n"
     "  catalogues: text, one point per line, first three columns x y z\n"
     "  --isosceles  only triangles with r1 and r2 in the same radial bin\n"
-    "  --batch      triplets per kernel launch (default 2^30)\n";
+    "  --batch      approximate operations per kernel launch (default 2^30)\n";
 
 double to_number(const std::string& flag, const char* text) {
     char* end = nullptr;
@@ -187,9 +187,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "data: %zu   randoms: %zu   bins: %d\n",
                      data.size(), randoms.size(), binning.nbins());
 
-        const auto ddd = zeta::count_triplets(binning, data, nullptr, o.batch, "DDD");
-        const auto ddr = zeta::count_triplets(binning, data, &randoms, o.batch, "DDR");
-        write_results(o, binning, data.size(), randoms.size(), ddd, ddr);
+        const zeta::Counts counts = zeta::count_triplets(binning, data, randoms, o.batch);
+        write_results(o, binning, data.size(), randoms.size(), counts.ddd, counts.ddr);
         std::fprintf(stderr, "wrote %s\n", o.out.c_str());
         return 0;
     } catch (const std::exception& e) {

@@ -36,12 +36,22 @@ minimum-image vectors to the other two points. r1 ≤ r2 are the leg lengths and
 is the angle between them. Bins are linear: r in [rmin, rmax) with `nr` bins,
 φ in [0°, 180°] with `nphi` bins. Legs of zero length are ignored.
 
-**No double counting.** Triplets are visited once (i > j > k; strict, so a point
-is never used twice). Each of the three vertices then contributes at most once,
-to the bin with the legs sorted, b1 ≤ b2. On the diagonal b1 = b2, which holds
-the isosceles triangles, the two leg orders are the same entry. Only b1 ≤ b2 is
-written out. An equilateral triangle contributes three times, once per vertex,
-and the analytic counts follow the same convention.
+## Algorithm and double counting
+
+For every vertex (each data point, then each random point):
+
+1. Test every point of the catalogue and keep the legs with length in
+   [rmin, rmax), grouped by radial bin.
+2. Pair the kept legs. Two legs from the same catalogue are paired as s < t.
+
+So each (vertex, unordered leg pair) appears exactly once: a triplet enters once
+for each vertex whose two legs are in range. An equilateral triangle therefore
+contributes three times, and the analytic counts follow the same convention.
+Only b1 <= b2 is written out. On the diagonal b1 = b2, which holds the
+isosceles triangles, the two leg orders are the same entry. `--isosceles` pairs
+legs within one radial bin only, which is less work.
+
+This is brute force: no tree, grid or binning approximation.
 
 ## Analytic DRR and RRR
 
@@ -93,14 +103,18 @@ The output columns are
 
 ## Cost
 
-| count | triplets visited |
-|---|---|
-| DDD | N_D³ / 6 |
-| DDR | N_D² N_R / 2 |
+With n_D and n_R the typical numbers of data and random points within rmax of a
+vertex:
 
-No tree, grid or other approximation is used, so doubling both catalogues costs
-8 times as much. Work is split into short kernel launches (`--batch`); lower it
-if the driver watchdog kills the program.
+| step | operations |
+|---|---|
+| neighbour search | (N_D + N_R) N_D + N_D N_R |
+| DDD pairs | N_D n_D² / 2 |
+| DDR pairs | N_D n_D n_R + N_R n_D² / 2 |
+
+Cost therefore rises steeply with rmax (the pair steps scale as rmax^6). Work
+is split into short kernel launches (`--batch`); lower it if the driver
+watchdog kills the program.
 
 DDR carries the shot noise of your random catalogue while DRR and RRR do not.
-Check that ζ is stable as you increase N_R.
+Check that the result is stable as you increase N_R.

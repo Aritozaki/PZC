@@ -1,24 +1,31 @@
-// Serial stand-in for count_gpu.cu, used only by the tests. It runs the same
-// per-thread function and the same batching as the GPU build.
-#include "count.hpp"
+// Serial device layer for count_impl.hpp, used only by the tests. Everything
+// except this file and count_gpu.cu is shared with the GPU build.
+#include <cstdint>
+#include <vector>
+
+#include "core.hpp"
 
 namespace zeta {
 
-std::vector<uint64_t> count_triplets(const Binning& binning, const std::vector<Vec3>& data,
-                                     const std::vector<Vec3>* third, uint64_t batch,
-                                     const char*) {
-    const bool same = third == nullptr;
-    const Vec3* c = same ? data.data() : third->data();
-    const size_t nc = same ? data.size() : third->size();
-    std::vector<uint64_t> hist(binning.nbins(), 0);
-    auto acc = [&](int bin) { ++hist[bin]; };
-    for_each_batch(data.size(), nc, same, batch,
-                   [&](uint64_t p0, uint64_t n, uint64_t k0, uint64_t k1) {
-        for (uint64_t p = p0; p < p0 + n; ++p) {
-            process_pair(binning, data.data(), c, same, p, k0, k1, acc);
-        }
-    });
-    return hist;
+template <class T>
+class Array {
+public:
+    explicit Array(size_t n) : v_(n) {}
+    explicit Array(const std::vector<T>& host) : v_(host) {}
+    T* data() const { return const_cast<T*>(v_.data()); }
+    std::vector<T> to_host() const { return v_; }
+
+private:
+    std::vector<T> v_;
+};
+
+inline void increment(unsigned long long* counter) { ++*counter; }
+
+template <class Function>
+void parallel_for(uint64_t n, const Function& f) {
+    for (uint64_t i = 0; i < n; ++i) f(i);
 }
 
 }  // namespace zeta
+
+#include "count_impl.hpp"
