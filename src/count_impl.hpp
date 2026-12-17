@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 
 #include "count.hpp"
@@ -143,7 +144,13 @@ Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
     const Array<Vec3> d(data), r(randoms);
     const uint64_t block = std::max<uint64_t>(1, std::min(kVertexBlock, batch));
     const uint64_t max_legs = std::min(kMaxLegs, batch);
-    const uint64_t total = data.size() + randoms.size();
+    // Host wall-clock time per phase. Every kernel launch is synchronised, so this
+    // is also the GPU time. [pass][0] = neighbour lists, [pass][1] = pair counting.
+    double seconds[2][2] = {{0, 0}, {0, 0}};
+    using Clock = std::chrono::steady_clock;
+    auto since = [](Clock::time_point t) {
+        return std::chrono::duration<double>(Clock::now() - t).count();
+    };
 
     // Pass 0 puts data points at the vertex, pass 1 random points.
     for (int pass = 0; pass < 2; ++pass) {
@@ -152,30 +159,42 @@ Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
         for (uint64_t v0 = 0; v0 < nvertex; v0 += block) {
             const uint64_t nv = std::min(block, nvertex - v0);
             const Vec3* vertex = vertices.data() + v0;
+            auto t0 = Clock::now();
             const auto near_d = count_lists(b, vertex, nv, d.data(), data.size(), batch);
             std::vector<uint32_t> near_r;
             if (pass == 0) near_r = count_lists(b, vertex, nv, r.data(), randoms.size(), batch);
+            seconds[pass][0] += since(t0);
 
             for (uint64_t g0 = 0; g0 < nv;) {
                 const uint64_t g1 = group_end(near_d, near_r, b.nr, g0, nv, max_legs);
+                t0 = Clock::now();
                 const Lists ld = build_lists(b, vertex + g0, g1 - g0, d.data(), data.size(),
                                              near_d.data() + g0 * b.nr, batch);
                 if (pass == 0) {
                     const Lists lr = build_lists(b, vertex + g0, g1 - g0, r.data(), randoms.size(),
                                                  near_r.data() + g0 * b.nr, batch);
+                    seconds[pass][0] += since(t0);
+                    t0 = Clock::now();
                     add_pairs(b, ld, ld, true, ddd, batch);    // D vertex, D-D legs
                     add_pairs(b, ld, lr, false, ddr, batch);   // D vertex, D-R legs
                 } else {
+                    seconds[pass][0] += since(t0);
+                    t0 = Clock::now();
                     add_pairs(b, ld, ld, true, ddr, batch);    // R vertex, D-D legs
                 }
+                seconds[pass][1] += since(t0);
                 g0 = g1;
-                const uint64_t done = (pass == 0 ? 0 : data.size()) + v0 + g0;
-                std::fprintf(stderr, "\rcounting: %3d%% of vertices",
-                             static_cast<int>(100.0 * done / total));
+                // The data vertices are few but each one carries far more pair work than a
+                // random vertex, so progress is reported separately for each pass.
+                std::fprintf(stderr, "\r%s vertices: %5.1f%%", pass == 0 ? "data  " : "random",
+                             100.0 * (v0 + g0) / nvertex);
             }
         }
+        std::fprintf(stderr, "\n");
     }
-    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "time [s]        neighbour lists   pair counting\n");
+    std::fprintf(stderr, "data vertices   %15.1f %15.1f\n", seconds[0][0], seconds[0][1]);
+    std::fprintf(stderr, "random vertices %15.1f %15.1f\n", seconds[1][0], seconds[1][1]);
     return Counts{ddd.total(), ddr.total()};
 }
 
