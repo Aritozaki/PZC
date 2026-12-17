@@ -18,7 +18,7 @@ namespace {
 const double kPi = std::acos(-1.0);
 
 struct Options {
-    std::string data, randoms, out = "zeta.txt";
+    std::string data, randoms, output = "zeta.txt";
     double box = 0, rmin = 0, rmax = 0;
     int nr = 0, nphi = 0;
     bool isosceles = false;
@@ -26,62 +26,138 @@ struct Options {
 };
 
 const char* kUsage =
-    "usage: zeta3pcf --data FILE --randoms FILE --box L --rmin R --rmax R\n"
-    "                --nr N --nphi N [--isosceles] [--out FILE] [--batch N]\n"
-    "  catalogues: text, one point per line, first three columns x y z\n"
-    "  --isosceles  only triangles with r1 and r2 in the same radial bin\n"
-    "  --batch      approximate operations per kernel launch (default 2^30)\n";
+    "usage: zeta3pcf parameter.ini\n"
+    "       zeta3pcf parameter.ini --rmax 120      (command-line options override the file)\n"
+    "\n"
+    "Parameters (the same names are accepted in the file and as --name VALUE):\n"
+    "  data        catalogue of data points: text, one point per line, x y z first\n"
+    "  randoms     catalogue of random points, same format\n"
+    "  output      output file (default zeta.txt)\n"
+    "  box         side length of the periodic box\n"
+    "  rmin, rmax  range of the two legs r1 and r2; rmax <= box/2\n"
+    "  nr          number of linear radial bins\n"
+    "  nphi        number of linear bins in the angle phi, 0 to 180 degrees\n"
+    "  isosceles   true: only r1 bin = r2 bin (default false)\n"
+    "  batch       approximate operations per kernel launch (default 2^30)\n"
+    "See parameter.ini in the repository for a commented example.\n";
 
-double to_number(const std::string& flag, const char* text) {
+std::string trim(const std::string& text) {
+    const size_t a = text.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    return text.substr(a, text.find_last_not_of(" \t\r\n") - a + 1);
+}
+
+double to_number(const std::string& key, const std::string& text) {
     char* end = nullptr;
-    const double v = std::strtod(text, &end);
-    if (end == text || *end != '\0' || !std::isfinite(v)) {
-        throw std::runtime_error("bad value for " + flag + ": " + text);
+    const double v = std::strtod(text.c_str(), &end);
+    if (text.empty() || *end != '\0' || !std::isfinite(v)) {
+        throw std::runtime_error("bad value for '" + key + "': " + text);
     }
     return v;
 }
 
-int to_count(const std::string& flag, const char* text) {
-    const double v = to_number(flag, text);
-    if (v < 1 || v > 1e6 || v != std::floor(v)) {
-        throw std::runtime_error(flag + " must be a positive integer");
+int to_count(const std::string& key, const std::string& text, int max) {
+    const double v = to_number(key, text);
+    if (v < 1 || v > max || v != std::floor(v)) {
+        throw std::runtime_error("'" + key + "' must be an integer in [1, " + std::to_string(max) + "]");
     }
     return static_cast<int>(v);
 }
 
-Options parse(int argc, char** argv) {
-    Options o;
-    for (int a = 1; a < argc; ++a) {
-        const std::string f = argv[a];
-        if (f == "--isosceles") { o.isosceles = true; continue; }
-        if (f == "--help" || f == "-h") { std::fputs(kUsage, stdout); std::exit(0); }
-        if (a + 1 >= argc) throw std::runtime_error("missing value for " + f);
-        const char* v = argv[++a];
-        if (f == "--data") o.data = v;
-        else if (f == "--randoms") o.randoms = v;
-        else if (f == "--out") o.out = v;
-        else if (f == "--box") o.box = to_number(f, v);
-        else if (f == "--rmin") o.rmin = to_number(f, v);
-        else if (f == "--rmax") o.rmax = to_number(f, v);
-        else if (f == "--nr") o.nr = to_count(f, v);
-        else if (f == "--nphi") o.nphi = to_count(f, v);
-        else if (f == "--batch") {
-            const double b = to_number(f, v);
-            if (b < 1 || b > 1e15) throw std::runtime_error("--batch out of range");
-            o.batch = static_cast<uint64_t>(b);
-        } else {
-            throw std::runtime_error("unknown option " + f);
+bool to_bool(const std::string& key, std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), ::tolower);
+    if (text == "true" || text == "yes" || text == "1" || text == "on") return true;
+    if (text == "false" || text == "no" || text == "0" || text == "off") return false;
+    throw std::runtime_error("'" + key + "' must be true or false, got: " + text);
+}
+
+void set_option(Options& o, const std::string& key, const std::string& value) {
+    if (key == "data") o.data = value;
+    else if (key == "randoms") o.randoms = value;
+    else if (key == "output" || key == "out") o.output = value;
+    else if (key == "box") o.box = to_number(key, value);
+    else if (key == "rmin") o.rmin = to_number(key, value);
+    else if (key == "rmax") o.rmax = to_number(key, value);
+    else if (key == "nr") o.nr = to_count(key, value, 1000);
+    else if (key == "nphi") o.nphi = to_count(key, value, zeta::kMaxPhiBins);
+    else if (key == "isosceles") o.isosceles = to_bool(key, value);
+    else if (key == "batch") {
+        const double v = to_number(key, value);
+        if (v < 1 || v > 1e15) throw std::runtime_error("'batch' out of range");
+        o.batch = static_cast<uint64_t>(v);
+    } else {
+        throw std::runtime_error("unknown parameter '" + key + "'");
+    }
+}
+
+// key = value lines; '#' or ';' starts a comment; keys are case-insensitive.
+void read_ini(Options& o, const std::string& path) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot open " + path);
+    std::vector<std::string> seen;
+    std::string line;
+    for (int number = 1; std::getline(in, line); ++number) {
+        const std::string where = path + ":" + std::to_string(number) + ": ";
+        for (size_t c = 0; c < line.size(); ++c) {
+            if ((line[c] == '#' || line[c] == ';') && (c == 0 || line[c - 1] == ' ' || line[c - 1] == '\t')) {
+                line.erase(c);
+                break;
+            }
+        }
+        line = trim(line);
+        if (line.empty()) continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) throw std::runtime_error(where + "expected 'name = value'");
+        std::string key = trim(line.substr(0, eq));
+        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+        if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
+            throw std::runtime_error(where + "'" + key + "' is set twice");
+        }
+        seen.push_back(key);
+        try {
+            set_option(o, key, trim(line.substr(eq + 1)));
+        } catch (const std::exception& e) {
+            throw std::runtime_error(where + e.what());
         }
     }
-    if (o.data.empty() || o.randoms.empty()) throw std::runtime_error("--data and --randoms are required");
-    if (!(o.box > 0)) throw std::runtime_error("--box must be positive");
+}
+
+Options parse(int argc, char** argv) {
+    Options o;
+    std::string ini;
+    std::vector<std::pair<std::string, std::string>> flags;
+    for (int a = 1; a < argc; ++a) {
+        const std::string f = argv[a];
+        if (f == "--help" || f == "-h") { std::fputs(kUsage, stdout); std::exit(0); }
+        if (f.compare(0, 2, "--") != 0) {
+            if (!ini.empty()) throw std::runtime_error("more than one parameter file given");
+            ini = f;
+        } else if (f == "--isosceles") {
+            // Either a bare switch or followed by a value such as "false".
+            std::string value = "true";
+            if (a + 1 < argc) {
+                std::string next = argv[a + 1];
+                std::transform(next.begin(), next.end(), next.begin(), ::tolower);
+                for (const char* word : {"true", "false", "yes", "no", "on", "off", "1", "0"}) {
+                    if (next == word) { value = argv[++a]; break; }
+                }
+            }
+            flags.emplace_back("isosceles", value);
+        } else {
+            if (a + 1 >= argc) throw std::runtime_error("missing value for " + f);
+            flags.emplace_back(f.substr(2), argv[++a]);
+        }
+    }
+    if (!ini.empty()) read_ini(o, ini);
+    for (const auto& kv : flags) set_option(o, kv.first, kv.second);
+
+    if (o.data.empty() || o.randoms.empty()) throw std::runtime_error("'data' and 'randoms' are required");
+    if (!(o.box > 0)) throw std::runtime_error("'box' must be positive");
     if (!(o.rmin >= 0 && o.rmax > o.rmin)) throw std::runtime_error("need 0 <= rmin < rmax");
     // Beyond L/2 the periodic images overlap and the analytic volumes are wrong.
     if (o.rmax > o.box / 2) throw std::runtime_error("rmax must not exceed box/2");
-    if (o.nr < 1 || o.nr > 1000) throw std::runtime_error("--nr must be in [1, 1000]");
-    if (o.nphi < 1 || o.nphi > zeta::kMaxPhiBins) {
-        throw std::runtime_error("--nphi must be in [1, " + std::to_string(zeta::kMaxPhiBins) + "]");
-    }
+    if (o.nr < 1) throw std::runtime_error("'nr' is required");
+    if (o.nphi < 1) throw std::runtime_error("'nphi' is required");
     return o;
 }
 
@@ -137,8 +213,8 @@ double uniform_fraction(const zeta::Binning& b, int b1, int b2, int p) {
 
 void write_results(const Options& o, const zeta::Binning& b, size_t nd, size_t nr,
                    const std::vector<uint64_t>& ddd, const std::vector<uint64_t>& ddr) {
-    FILE* out = std::fopen(o.out.c_str(), "w");
-    if (!out) throw std::runtime_error("cannot write " + o.out);
+    FILE* out = std::fopen(o.output.c_str(), "w");
+    if (!out) throw std::runtime_error("cannot write " + o.output);
 
     const double D = static_cast<double>(nd), R = static_cast<double>(nr);
     const double norm_ddd = D * (D - 1) * (D - 2);
@@ -147,9 +223,14 @@ void write_results(const Options& o, const zeta::Binning& b, size_t nd, size_t n
     const double norm_rrr = R * (R - 1) * (R - 2);
     const double dr = (b.rmax - b.rmin) / b.nr;
 
-    std::fprintf(out, "# N_data=%zu N_random=%zu box=%.17g isosceles=%d\n", nd, nr, o.box, o.isosceles ? 1 : 0);
-    std::fprintf(out, "# DDD, DDR counted; DRR, RRR analytic. DDR and DRR are summed over the 3 vertex types.\n");
-    std::fprintf(out, "# r1_lo r1_hi r2_lo r2_hi phi_lo_deg phi_hi_deg DDD DDR DRR RRR zeta\n");
+    // Fixed-width columns, right-aligned, two spaces apart. Data lines start with
+    // two spaces so that they line up with the header's "# ".
+    std::fprintf(out, "# N_data=%zu N_random=%zu box=%.10g isosceles=%s\n", nd, nr, o.box,
+                 o.isosceles ? "yes" : "no");
+    std::fprintf(out, "# DDD and DDR are counted; DRR and RRR are analytic.\n");
+    std::fprintf(out, "# DDR and DRR are summed over the three vertex types. r in the units of the box, phi in degrees.\n");
+    std::fprintf(out, "# %10s  %10s  %10s  %10s  %8s  %8s  %14s  %14s  %20s  %20s  %16s\n",
+                 "r1_lo", "r1_hi", "r2_lo", "r2_hi", "phi_lo", "phi_hi", "DDD", "DDR", "DRR", "RRR", "zeta");
 
     for (int b1 = 0; b1 < b.nr; ++b1) {
         const int last = b.isosceles ? b1 : b.nr - 1;
@@ -161,7 +242,7 @@ void write_results(const Options& o, const zeta::Binning& b, size_t nd, size_t n
                 const double ddr_hat = ddr[n] / norm_ddr;
                 const double drr_hat = f, rrr_hat = f;  // exact in a periodic box
                 const double z = (ddd_hat - 3 * ddr_hat + 3 * drr_hat - rrr_hat) / rrr_hat;
-                std::fprintf(out, "%.10g %.10g %.10g %.10g %.10g %.10g %llu %llu %.17g %.17g %.17g\n",
+                std::fprintf(out, "  %10.4f  %10.4f  %10.4f  %10.4f  %8.3f  %8.3f  %14llu  %14llu  %20.12e  %20.12e  %16.12f\n",
                              b.rmin + b1 * dr, b.rmin + (b1 + 1) * dr,
                              b.rmin + b2 * dr, b.rmin + (b2 + 1) * dr,
                              180.0 * p / b.nphi, 180.0 * (p + 1) / b.nphi,
@@ -171,7 +252,7 @@ void write_results(const Options& o, const zeta::Binning& b, size_t nd, size_t n
             }
         }
     }
-    if (std::fclose(out) != 0) throw std::runtime_error("error writing " + o.out);
+    if (std::fclose(out) != 0) throw std::runtime_error("error writing " + o.output);
 }
 
 }  // namespace
@@ -189,10 +270,10 @@ int main(int argc, char** argv) {
 
         const zeta::Counts counts = zeta::count_triplets(binning, data, randoms, o.batch);
         write_results(o, binning, data.size(), randoms.size(), counts.ddd, counts.ddr);
-        std::fprintf(stderr, "wrote %s\n", o.out.c_str());
+        std::fprintf(stderr, "wrote %s\n", o.output.c_str());
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "error: %s\n%s", e.what(), kUsage);
+        std::fprintf(stderr, "error: %s\n(zeta3pcf --help lists the parameters)\n", e.what());
         return 1;
     }
 }

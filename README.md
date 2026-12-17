@@ -20,14 +20,30 @@ rejects your compiler, add `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-10`.
 
 ## Run
 
+Edit `parameter.ini`, which lists every option with comments, and run
+
 ```bash
-./build/zeta3pcf --data data.txt --randoms random.txt --box 1000 \
-    --rmin 20 --rmax 140 --nr 12 --nphi 18 --out zeta.txt
+./build/zeta3pcf parameter.ini
 ```
 
 Catalogues are text files with x, y, z in the first three columns (`#` starts a
-comment line). Add `--isosceles` to keep only r1 bin = r2 bin. `--rmax` must not
-exceed half the box. The calculation is in double precision.
+comment line). Options in the file can be overridden on the command line, for
+example `./build/zeta3pcf parameter.ini --rmax 120 --isosceles true`. The
+calculation is in double precision.
+
+| parameter | meaning |
+|---|---|
+| `data`, `randoms` | catalogue files |
+| `output` | output table (default `zeta.txt`) |
+| `box` | side length of the periodic box |
+| `rmin`, `rmax` | range of the legs r1 and r2; `rmax` must not exceed box/2 |
+| `nr` | number of linear radial bins |
+| `nphi` | number of linear bins in the angle φ, 0° to 180° |
+| `isosceles` | `true` keeps only r1 bin = r2 bin |
+| `batch` | approximate operations per GPU launch |
+
+The output has fixed-width, right-aligned columns:
+`r1_lo r1_hi r2_lo r2_hi phi_lo phi_hi DDD DDR DRR RRR zeta`.
 
 ## Definitions
 
@@ -97,9 +113,6 @@ in φ makes the integral factorise, so no quadrature is needed.
 DDR is summed over all three vertex types (random point at the far end of
 either leg, or at the vertex). Each measures the two-point function of a
 different side, and all three are needed to remove the disconnected part.
-
-The output columns are
-`r1_lo r1_hi r2_lo r2_hi phi_lo phi_hi DDD DDR DRR RRR zeta`.
 
 ## Cost
 

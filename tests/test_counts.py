@@ -59,6 +59,35 @@ def run(binary, data, rand, rmin, rmax, nr, nphi, isosceles, batch):
         return np.loadtxt(tmp / "z.txt", ndmin=2)
 
 
+def check_ini_and_layout(binary):
+    """A parameter file gives the same table as flags; flags override the file; columns are aligned."""
+    rng = np.random.default_rng(5)
+    data, rand = rng.uniform(0, BOX, (60, 3)), rng.uniform(0, BOX, (80, 3))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        np.savetxt(tmp / "d.txt", data)
+        np.savetxt(tmp / "r.txt", rand)
+        (tmp / "p.ini").write_text(
+            f"# comment\ndata = {tmp}/d.txt   ; trailing comment\nrandoms = {tmp}/r.txt\n"
+            f"output = {tmp}/ini.txt\nbox = {BOX}\nrmin = 5\nrmax = 40\nnr = 3\nnphi = 4\nIsosceles = yes\n")
+
+        def go(*args):
+            subprocess.run([str(binary), *map(str, args)], check=True, capture_output=True)
+
+        go(tmp / "p.ini")
+        go("--data", tmp / "d.txt", "--randoms", tmp / "r.txt", "--box", BOX, "--rmin", 5, "--rmax", 40,
+           "--nr", 3, "--nphi", 4, "--isosceles", "--out", tmp / "flags.txt")
+        assert (tmp / "ini.txt").read_text() == (tmp / "flags.txt").read_text()
+        go(tmp / "p.ini", "--isosceles", "false", "--out", tmp / "full.txt")
+        assert len(np.loadtxt(tmp / "full.txt")) == 6 * 4 and len(np.loadtxt(tmp / "ini.txt")) == 3 * 4
+        for bad in ("nr = 3\nnr = 4\n", "bogus = 1\n", "box 100\n"):
+            (tmp / "bad.ini").write_text(bad)
+            assert subprocess.run([str(binary), str(tmp / "bad.ini")], capture_output=True).returncode != 0
+        lines = [l for l in (tmp / "full.txt").read_text().splitlines() if not l.startswith("# ") or "r1_lo" in l]
+        assert len({len(l) for l in lines if not l.startswith("#") or "r1_lo" in l}) == 1, "ragged columns"
+    print("ok  parameter file, command-line override and aligned columns")
+
+
 def check_analytic_randoms(binary):
     """Monte Carlo check of the closed-form RRR: uniform points must give zeta = 0."""
     rng = np.random.default_rng(2)
@@ -74,6 +103,7 @@ def check_analytic_randoms(binary):
 
 
 def main(binary):
+    check_ini_and_layout(binary)
     check_analytic_randoms(binary)
     rng = np.random.default_rng(1)
     # Clustered data with points near the faces, so wrapping is exercised.
