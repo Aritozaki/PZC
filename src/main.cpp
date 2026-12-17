@@ -26,8 +26,8 @@ struct Options {
 };
 
 const char* kUsage =
-    "usage: zeta3pcf parameter.ini\n"
-    "       zeta3pcf parameter.ini --rmax 120      (command-line options override the file)\n"
+    "usage: pzc parameter.ini\n"
+    "       pzc parameter.ini --rmax 120      (command-line options override the file)\n"
     "\n"
     "Parameters (the same names are accepted in the file and as --name VALUE):\n"
     "  data        catalogue of data points: text, one point per line, x y z first\n"
@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "wrote %s\n", o.output.c_str());
         return 0;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "error: %s\n(zeta3pcf --help lists the parameters)\n", e.what());
+        std::fprintf(stderr, "error: %s\n(pzc --help lists the parameters)\n", e.what());
         return 1;
     }
 }

@@ -17,6 +17,12 @@ if(ZETA_BUILD_GPU)
   set(CMAKE_CUDA_STANDARD 14)
   add_executable(zeta3pcf src/main.cpp src/count_gpu.cu)
   target_include_directories(zeta3pcf PRIVATE src)
+
+  # `cmake --install build` installs the program as `pzc`, plus the example
+  # parameter file under share/pzc.
+  include(GNUInstallDirs)
+  install(PROGRAMS $<TARGET_FILE:zeta3pcf> DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME pzc)
+  install(FILES parameter.ini DESTINATION ${CMAKE_INSTALL_DATADIR}/pzc)
 endif()
 
 # CPU build of the same counting code, only for the tests.

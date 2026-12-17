@@ -18,17 +18,37 @@ Set `CMAKE_CUDA_ARCHITECTURES` for your GPU (86 is the RTX 30 series). If nvcc
 rejects your compiler, add `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-10`.
 `-DZETA_BUILD_GPU=OFF` builds only the CPU test binary.
 
+## Install (optional)
+
+To run `pzc` from any folder, install it into your home directory (no sudo):
+
+```bash
+cmake --install build --prefix ~/.local
+export PATH="$HOME/.local/bin:$PATH"     # once; add the line to ~/.bashrc
+```
+
+This installs `pzc` and a template at `~/.local/share/pzc/parameter.ini`. Then,
+in a folder with your catalogues:
+
+```bash
+cp ~/.local/share/pzc/parameter.ini .    # edit it
+pzc parameter.ini
+```
+
+Re-run `cmake --build build -j && cmake --install build --prefix ~/.local`
+after updating the code. Without installing, use `./build/zeta3pcf` instead of `pzc`.
+
 ## Run
 
 Edit `parameter.ini`, which lists every option with comments, and run
 
 ```bash
-./build/zeta3pcf parameter.ini
+pzc parameter.ini
 ```
 
 Catalogues are text files with x, y, z in the first three columns (`#` starts a
 comment line). Options in the file can be overridden on the command line, for
-example `./build/zeta3pcf parameter.ini --rmax 120 --isosceles true`. The
+example `pzc parameter.ini --rmax 120 --isosceles true`. The
 calculation is in double precision.
 
 | parameter | meaning |
