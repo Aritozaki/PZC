@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <stdexcept>
 
 #include "count.hpp"
 
@@ -27,14 +28,37 @@ struct CountStep {
     }
 };
 
-struct FillStep {
+// The point list is cut into `slices` pieces and one thread handles one (vertex, slice),
+// so that a group of only a few vertices still keeps the whole GPU busy.
+ZETA_HD inline void slice_range(uint64_t npoint, uint64_t slices, uint64_t s, uint64_t& k0,
+                                uint64_t& k1) {
+    k0 = npoint * s / slices;
+    k1 = npoint * (s + 1) / slices;
+}
+
+struct SliceCountStep {
     Binning b;
     const Vec3 *vertex, *point;
-    uint64_t k0, k1;
-    uint64_t* cursor;
+    uint64_t npoint, slices;
+    uint32_t* count;  // [vertex][slice][bin]
+    ZETA_HD void operator()(uint64_t t) const {
+        uint64_t k0, k1;
+        slice_range(npoint, slices, t % slices, k0, k1);
+        count_neighbours(b, vertex[t / slices], point, k0, k1, count + t * b.nr);
+    }
+};
+
+struct SliceFillStep {
+    Binning b;
+    const Vec3 *vertex, *point;
+    uint64_t npoint, slices;
+    uint64_t* cursor;  // [vertex][slice][bin]: first free slot
     Leg* leg;
-    ZETA_HD void operator()(uint64_t v) const {
-        fill_neighbours(b, vertex[v], static_cast<int>(v), point, k0, k1, cursor + v * b.nr, leg);
+    ZETA_HD void operator()(uint64_t t) const {
+        uint64_t k0, k1;
+        slice_range(npoint, slices, t % slices, k0, k1);
+        const uint64_t v = t / slices;
+        fill_neighbours(b, vertex[v], static_cast<int>(v), point, k0, k1, cursor + t * b.nr, leg);
     }
 };
 
@@ -95,16 +119,49 @@ inline std::vector<uint64_t> list_starts(const uint32_t* count, uint64_t n) {
     return start;
 }
 
+// Number of slices of the point list per vertex: enough threads to fill the GPU, but
+// at most about 16M counters.
+inline uint64_t choose_slices(const Binning& b, uint64_t nv, uint64_t npoint) {
+    constexpr uint64_t kTargetThreads = 1u << 17, kMaxCounters = 1u << 24;
+    uint64_t slices = (kTargetThreads + nv - 1) / nv;
+    slices = std::min(slices, kMaxCounters / (nv * b.nr));
+    return std::max<uint64_t>(1, std::min(slices, npoint));
+}
+
+// `count` holds the neighbours per (vertex, bin) from count_lists. The legs of a
+// (vertex, bin) are stored in the order of the point list, as one list per vertex and bin.
+// Each slice writes its own part of that list, so no atomics are needed and the
+// result does not depend on how the threads are scheduled.
 inline Lists build_lists(const Binning& b, const Vec3* vertex, uint64_t nv, const Vec3* point,
-                         uint64_t npoint, const uint32_t* count, uint64_t batch) {
+                         uint64_t npoint, const uint32_t* count) {
     const std::vector<uint64_t> start = list_starts(count, nv * b.nr);
     Lists lists{start, Array<uint64_t>(start), Array<Leg>(start.back())};
-    Array<uint64_t> cursor(start);
-    const uint64_t chunk = std::max<uint64_t>(1, batch / nv);
-    for (uint64_t k0 = 0; k0 < npoint; k0 += chunk) {
-        parallel_for(nv, FillStep{b, vertex, point, k0, std::min(k0 + chunk, npoint),
-                                  cursor.data(), lists.leg.data()});
+
+    const uint64_t slices = choose_slices(b, nv, npoint);
+    Array<uint32_t> slice_count(nv * slices * b.nr);
+    parallel_for(nv * slices,
+                 SliceCountStep{b, vertex, point, npoint, slices, slice_count.data()});
+    const std::vector<uint32_t> per_slice = slice_count.to_host();
+
+    // First free slot of every (vertex, slice, bin): the start of the (vertex, bin) list plus
+    // the neighbours found in the earlier slices.
+    std::vector<uint64_t> cursor(per_slice.size());
+    for (uint64_t v = 0; v < nv; ++v) {
+        for (int bin = 0; bin < b.nr; ++bin) {
+            uint64_t next = start[v * b.nr + bin];
+            for (uint64_t s = 0; s < slices; ++s) {
+                const uint64_t t = (v * slices + s) * b.nr + bin;
+                cursor[t] = next;
+                next += per_slice[t];
+            }
+            if (next != start[v * b.nr + bin + 1]) {
+                throw std::runtime_error("internal error: neighbour counts disagree");
+            }
+        }
     }
+    const Array<uint64_t> d_cursor(cursor);
+    parallel_for(nv * slices, SliceFillStep{b, vertex, point, npoint, slices, d_cursor.data(),
+                                            lists.leg.data()});
     return lists;
 }
 
@@ -169,10 +226,10 @@ Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
                 const uint64_t g1 = group_end(near_d, near_r, b.nr, g0, nv, max_legs);
                 t0 = Clock::now();
                 const Lists ld = build_lists(b, vertex + g0, g1 - g0, d.data(), data.size(),
-                                             near_d.data() + g0 * b.nr, batch);
+                                             near_d.data() + g0 * b.nr);
                 if (pass == 0) {
                     const Lists lr = build_lists(b, vertex + g0, g1 - g0, r.data(), randoms.size(),
-                                                 near_r.data() + g0 * b.nr, batch);
+                                                 near_r.data() + g0 * b.nr);
                     seconds[pass][0] += since(t0);
                     t0 = Clock::now();
                     add_pairs(b, ld, ld, true, ddd, batch);    // D vertex, D-D legs
