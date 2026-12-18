@@ -45,14 +45,14 @@ def reference(vertex, first, second, rmin, rmax, nr, nphi, skip):
     return hist
 
 
-def run(binary, data, rand, rmin, rmax, nr, nphi, isosceles, batch):
+def run(binary, data, rand, rmin, rmax, nr, nphi, isosceles, batch, precision="double"):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         np.savetxt(tmp / "d.txt", data, fmt="%.17g")
         np.savetxt(tmp / "r.txt", rand, fmt="%.17g")
         cmd = [binary, "--data", tmp / "d.txt", "--randoms", tmp / "r.txt", "--box", BOX,
                "--rmin", rmin, "--rmax", rmax, "--nr", nr, "--nphi", nphi,
-               "--batch", batch, "--out", tmp / "z.txt"]
+               "--batch", batch, "--precision", precision, "--out", tmp / "z.txt"]
         if isosceles:
             cmd.append("--isosceles")
         subprocess.run([str(c) for c in cmd], check=True, capture_output=True)
@@ -102,8 +102,31 @@ def check_analytic_randoms(binary):
           f"max |zeta| = {np.abs(table[:, 10]).max():.4f}")
 
 
+def check_single_precision(binary):
+    """precision=single: radial shapes are exact, phi bins can differ only at the edges."""
+    rng = np.random.default_rng(7)
+    centres = rng.uniform(0, BOX, (5, 3))
+    data = (centres[rng.integers(0, 5, 150)] + rng.normal(0, 12, (150, 3))) % BOX
+    rand = rng.uniform(0, BOX, (200, 3))
+    for isosceles in (False, True):
+        nr, nphi = 4, 12
+        exact = run(binary, data, rand, 0, 50, nr, nphi, isosceles, 2**30, "double")
+        fast = run(binary, data, rand, 0, 50, nr, nphi, isosceles, 2**30, "single")
+        assert exact.shape == fast.shape
+        assert np.array_equal(exact[:, :6], fast[:, :6]), "bin edges differ"
+        for col, name in ((6, "DDD"), (7, "DDR")):
+            e, f = exact[:, col].reshape(-1, nphi), fast[:, col].reshape(-1, nphi)
+            assert np.array_equal(e.sum(1), f.sum(1)), (name, "totals over phi differ")
+            assert np.all(np.abs(e - f) <= np.maximum(2, 1e-5 * e)), (name, "phi bins differ")
+        for col in (8, 9):
+            assert np.array_equal(exact[:, col], fast[:, col]), "analytic columns differ"
+        print(f"ok  single precision (isosceles={isosceles}): "
+              f"{int((exact[:, 6:8] != fast[:, 6:8]).sum())} of {exact[:, 6:8].size} counts moved a phi bin")
+
+
 def main(binary):
     check_ini_and_layout(binary)
+    check_single_precision(binary)
     check_analytic_randoms(binary)
     rng = np.random.default_rng(1)
     # Clustered data with points near the faces, so wrapping is exercised.

@@ -19,14 +19,15 @@ struct Vec3 {
     double x, y, z;
 };
 
-struct Binning {
-    double box;
-    double rmin, rmax;
-    double inv_dr;
+// The part of the binning the pair step needs: radial shape index and the cosines of the
+// phi edges. Templated on the precision of the edges so that single-precision runs keep
+// the kernel parameters small.
+template <class Real>
+struct PairBinning {
     int nr;
     int nphi;
-    bool isosceles;                     // keep only configurations with b1 == b2
-    double cos_edge[kMaxPhiBins + 1];   // cos(p * pi / nphi), decreasing from 1 to -1
+    bool isosceles;                    // keep only configurations with b1 == b2
+    Real cos_edge[kMaxPhiBins + 1];    // cos(p * pi / nphi), decreasing from 1 to -1
 
     // Number of (r1 bin, r2 bin) shapes with b1 <= b2.
     ZETA_HD int nshapes() const { return isosceles ? nr : nr * (nr + 1) / 2; }
@@ -37,11 +38,36 @@ struct Binning {
     }
 };
 
+// The full binning. The neighbour search and the radial binning always use these
+// double-precision values.
+struct Binning : PairBinning<double> {
+    double box;
+    double rmin, rmax;
+    double inv_dr;
+};
+
+template <class Real>
+inline PairBinning<Real> pair_binning(const Binning& b) {
+    PairBinning<Real> p{};
+    p.nr = b.nr;
+    p.nphi = b.nphi;
+    p.isosceles = b.isosceles;
+    for (int i = 0; i <= b.nphi; ++i) p.cos_edge[i] = static_cast<Real>(b.cos_edge[i]);
+    return p;
+}
+
 // Minimum-image vector from a vertex to a neighbour.
 struct Leg {
     double x, y, z, r;
     int bin;     // radial bin, -1 if outside [rmin, rmax) or of zero length
     int vertex;  // index of the owning vertex within the current group
+};
+
+// What the pair step reads in single precision: the unit vector of the leg.
+struct LegF {
+    float x, y, z;
+    int bin;
+    int vertex;
 };
 
 ZETA_HD inline Leg make_leg(const Binning& b, const Vec3& from, const Vec3& to) {
@@ -62,8 +88,27 @@ ZETA_HD inline Leg make_leg(const Binning& b, const Vec3& from, const Vec3& to) 
     return l;
 }
 
+// How a leg is stored and how the cosine of the angle between two stored legs is formed.
+// Double: the full leg, cosine = u.v / (|u||v|).
+// Single: the unit vector, computed in double and rounded once; cosine = u.v.
+ZETA_HD inline void store_leg(Leg& out, const Leg& l) { out = l; }
+ZETA_HD inline void store_leg(LegF& out, const Leg& l) {
+    out.x = static_cast<float>(l.x / l.r);
+    out.y = static_cast<float>(l.y / l.r);
+    out.z = static_cast<float>(l.z / l.r);
+    out.bin = l.bin;
+    out.vertex = l.vertex;
+}
+ZETA_HD inline double cosine(const Leg& u, const Leg& v) {
+    return (u.x * v.x + u.y * v.y + u.z * v.z) / (u.r * v.r);
+}
+ZETA_HD inline float cosine(const LegF& u, const LegF& v) {
+    return u.x * v.x + u.y * v.y + u.z * v.z;
+}
+
 // Bin p holds cos_edge[p+1] < mu <= cos_edge[p]; the end bins absorb rounding.
-ZETA_HD inline int phi_bin(const Binning& b, double mu) {
+template <class Real>
+ZETA_HD inline int phi_bin(const PairBinning<Real>& b, Real mu) {
     int lo = 0, hi = b.nphi;
     while (hi - lo > 1) {
         const int mid = (lo + hi) / 2;
@@ -84,14 +129,15 @@ ZETA_HD inline void count_neighbours(const Binning& b, const Vec3& vertex, const
 
 // Step 2: store those neighbours, grouped by radial bin. cursor[bin] is the
 // next free slot of this vertex's bin.
+template <class LegT>
 ZETA_HD inline void fill_neighbours(const Binning& b, const Vec3& vertex, int id,
                                     const Vec3* points, uint64_t k0, uint64_t k1,
-                                    uint64_t* cursor, Leg* legs) {
+                                    uint64_t* cursor, LegT* legs) {
     for (uint64_t k = k0; k < k1; ++k) {
         Leg l = make_leg(b, vertex, points[k]);
         if (l.bin < 0) continue;
         l.vertex = id;
-        legs[cursor[l.bin]++] = l;
+        store_leg(legs[cursor[l.bin]++], l);
     }
 }
 
@@ -100,19 +146,19 @@ ZETA_HD inline void fill_neighbours(const Binning& b, const Vec3& vertex, int id
 //   same == false : every leg of the other catalogue
 // start[vertex * nr + bin] is the first leg of that vertex and bin. Legs are
 // ordered by bin, so isosceles mode only has to visit one bin.
-template <class Accumulate>
-ZETA_HD inline void pair_leg(const Binning& b, const Leg* a, uint64_t s, const Leg* other,
-                             const uint64_t* start, bool same, Accumulate& acc) {
-    const Leg u = a[s];
+template <class LegT, class Real, class Accumulate>
+ZETA_HD inline void pair_leg(const PairBinning<Real>& b, const LegT* a, uint64_t s,
+                             const LegT* other, const uint64_t* start, bool same,
+                             Accumulate& acc) {
+    const LegT u = a[s];
     const uint64_t first = static_cast<uint64_t>(u.vertex) * b.nr + (b.isosceles ? u.bin : 0);
     const uint64_t last = first + (b.isosceles ? 1 : b.nr);
     const uint64_t end = start[last];
     for (uint64_t t = same ? s + 1 : start[first]; t < end; ++t) {
-        const Leg v = other[t];
+        const LegT v = other[t];
         const int b1 = u.bin < v.bin ? u.bin : v.bin;
         const int b2 = u.bin < v.bin ? v.bin : u.bin;
-        const double mu = (u.x * v.x + u.y * v.y + u.z * v.z) / (u.r * v.r);
-        acc(b.shape_index(b1, b2) * b.nphi + phi_bin(b, mu));
+        acc(b.shape_index(b1, b2) * b.nphi + phi_bin(b, cosine(u, v)));
     }
 }
 

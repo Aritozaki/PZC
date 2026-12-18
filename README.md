@@ -48,8 +48,7 @@ pzc parameter.ini
 
 Catalogues are text files with x, y, z in the first three columns (`#` starts a
 comment line). Options in the file can be overridden on the command line, for
-example `pzc parameter.ini --rmax 120 --isosceles true`. The
-calculation is in double precision.
+example `pzc parameter.ini --rmax 120 --isosceles true`.
 
 | parameter | meaning |
 |---|---|
@@ -60,7 +59,21 @@ calculation is in double precision.
 | `nr` | number of linear radial bins |
 | `nphi` | number of linear bins in the angle φ, 0° to 180° |
 | `isosceles` | `true` keeps only r1 bin = r2 bin |
+| `precision` | `double` (default) or `single`, see below |
 | `batch` | approximate operations per GPU launch |
+
+### Precision
+
+`precision = double` is exact and the default. `precision = single` runs only
+the angle test of the pair step in single precision (the unit vectors of the
+legs are computed in double, rounded to float, and the cosine is a plain dot
+product). The neighbour search and the radial binning always stay in double,
+so the radial bins, and therefore the counts summed over φ for every (r1, r2),
+are identical in both modes. A pair whose cos φ lies within about 1e-7 of a φ
+bin edge can fall into the neighbouring φ bin. Consumer GPUs run double at a
+small fraction of the single rate, so single can be faster; whether it is, on
+your card, is for you to time, and the result of the run is written into the
+output header (`precision=...`). `double` is the reference.
 
 The output has fixed-width, right-aligned columns:
 `r1_lo r1_hi r2_lo r2_hi phi_lo phi_hi DDD DDR DRR RRR zeta`.

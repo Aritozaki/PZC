@@ -48,12 +48,13 @@ struct SliceCountStep {
     }
 };
 
+template <class LegT>
 struct SliceFillStep {
     Binning b;
     const Vec3 *vertex, *point;
     uint64_t npoint, slices;
     uint64_t* cursor;  // [vertex][slice][bin]: first free slot
-    Leg* leg;
+    LegT* leg;
     ZETA_HD void operator()(uint64_t t) const {
         uint64_t k0, k1;
         slice_range(npoint, slices, t % slices, k0, k1);
@@ -67,9 +68,10 @@ struct Accumulate {
     ZETA_HD void operator()(int bin) { increment(hist + bin); }
 };
 
+template <class LegT, class Real>
 struct PairStep {
-    Binning b;
-    const Leg *a, *other;
+    PairBinning<Real> b;
+    const LegT *a, *other;
     const uint64_t* start;
     uint64_t s0;
     bool same;
@@ -96,10 +98,11 @@ struct Histogram {
 };
 
 // Neighbour lists of a group of vertices.
+template <class LegT>
 struct Lists {
     std::vector<uint64_t> host_start;  // one entry per (vertex, bin), plus the end
     Array<uint64_t> start;
-    Array<Leg> leg;
+    Array<LegT> leg;
     uint64_t size() const { return host_start.back(); }
 };
 
@@ -132,10 +135,11 @@ inline uint64_t choose_slices(const Binning& b, uint64_t nv, uint64_t npoint) {
 // (vertex, bin) are stored in the order of the point list, as one list per vertex and bin.
 // Each slice writes its own part of that list, so no atomics are needed and the
 // result does not depend on how the threads are scheduled.
-inline Lists build_lists(const Binning& b, const Vec3* vertex, uint64_t nv, const Vec3* point,
-                         uint64_t npoint, const uint32_t* count) {
+template <class LegT>
+Lists<LegT> build_lists(const Binning& b, const Vec3* vertex, uint64_t nv, const Vec3* point,
+                        uint64_t npoint, const uint32_t* count) {
     const std::vector<uint64_t> start = list_starts(count, nv * b.nr);
-    Lists lists{start, Array<uint64_t>(start), Array<Leg>(start.back())};
+    Lists<LegT> lists{start, Array<uint64_t>(start), Array<LegT>(start.back())};
 
     const uint64_t slices = choose_slices(b, nv, npoint);
     Array<uint32_t> slice_count(nv * slices * b.nr);
@@ -160,13 +164,14 @@ inline Lists build_lists(const Binning& b, const Vec3* vertex, uint64_t nv, cons
         }
     }
     const Array<uint64_t> d_cursor(cursor);
-    parallel_for(nv * slices, SliceFillStep{b, vertex, point, npoint, slices, d_cursor.data(),
-                                            lists.leg.data()});
+    parallel_for(nv * slices, SliceFillStep<LegT>{b, vertex, point, npoint, slices, d_cursor.data(),
+                                                  lists.leg.data()});
     return lists;
 }
 
-inline void add_pairs(const Binning& b, const Lists& a, const Lists& other, bool same,
-                      Histogram& hist, uint64_t batch) {
+template <class LegT, class Real>
+void add_pairs(const PairBinning<Real>& b, const Lists<LegT>& a, const Lists<LegT>& other,
+               bool same, Histogram& hist, uint64_t batch) {
     uint64_t longest = 1;
     for (size_t n = 0; n + 1 < other.host_start.size(); n += b.nr) {
         longest = std::max(longest, other.host_start[n + b.nr] - other.host_start[n]);
@@ -174,7 +179,7 @@ inline void add_pairs(const Binning& b, const Lists& a, const Lists& other, bool
     const uint64_t chunk = std::max<uint64_t>(1, batch / longest);
     for (uint64_t s0 = 0; s0 < a.size(); s0 += chunk) {
         parallel_for(std::min(chunk, a.size() - s0),
-                     PairStep{b, a.leg.data(), other.leg.data(), other.start.data(), s0, same,
+                     PairStep<LegT, Real>{b, a.leg.data(), other.leg.data(), other.start.data(), s0, same,
                               hist.data.data(), hist.copies});
     }
 }
@@ -193,8 +198,10 @@ inline uint64_t group_end(const std::vector<uint32_t>& first, const std::vector<
     return v;
 }
 
-Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
-                      const std::vector<Vec3>& randoms, uint64_t batch) {
+template <class LegT, class Real>
+Counts count_with(const Binning& b, const std::vector<Vec3>& data,
+                  const std::vector<Vec3>& randoms, uint64_t batch) {
+    const PairBinning<Real> pb = pair_binning<Real>(b);
     const int copies = static_cast<int>(std::max<size_t>(
         1, std::min<size_t>(kMaxCopies, (size_t(128) << 20) / (b.nbins() * sizeof(uint64_t)))));
     Histogram ddd(copies, b.nbins()), ddr(copies, b.nbins());
@@ -225,19 +232,19 @@ Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
             for (uint64_t g0 = 0; g0 < nv;) {
                 const uint64_t g1 = group_end(near_d, near_r, b.nr, g0, nv, max_legs);
                 t0 = Clock::now();
-                const Lists ld = build_lists(b, vertex + g0, g1 - g0, d.data(), data.size(),
+                const Lists<LegT> ld = build_lists<LegT>(b, vertex + g0, g1 - g0, d.data(), data.size(),
                                              near_d.data() + g0 * b.nr);
                 if (pass == 0) {
-                    const Lists lr = build_lists(b, vertex + g0, g1 - g0, r.data(), randoms.size(),
+                    const Lists<LegT> lr = build_lists<LegT>(b, vertex + g0, g1 - g0, r.data(), randoms.size(),
                                                  near_r.data() + g0 * b.nr);
                     seconds[pass][0] += since(t0);
                     t0 = Clock::now();
-                    add_pairs(b, ld, ld, true, ddd, batch);    // D vertex, D-D legs
-                    add_pairs(b, ld, lr, false, ddr, batch);   // D vertex, D-R legs
+                    add_pairs(pb, ld, ld, true, ddd, batch);    // D vertex, D-D legs
+                    add_pairs(pb, ld, lr, false, ddr, batch);   // D vertex, D-R legs
                 } else {
                     seconds[pass][0] += since(t0);
                     t0 = Clock::now();
-                    add_pairs(b, ld, ld, true, ddr, batch);    // R vertex, D-D legs
+                    add_pairs(pb, ld, ld, true, ddr, batch);    // R vertex, D-D legs
                 }
                 seconds[pass][1] += since(t0);
                 g0 = g1;
@@ -253,6 +260,12 @@ Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
     std::fprintf(stderr, "data vertices   %15.1f %15.1f\n", seconds[0][0], seconds[0][1]);
     std::fprintf(stderr, "random vertices %15.1f %15.1f\n", seconds[1][0], seconds[1][1]);
     return Counts{ddd.total(), ddr.total()};
+}
+
+Counts count_triplets(const Binning& b, const std::vector<Vec3>& data,
+                      const std::vector<Vec3>& randoms, uint64_t batch, Precision precision) {
+    if (precision == Precision::Single) return count_with<LegF, float>(b, data, randoms, batch);
+    return count_with<Leg, double>(b, data, randoms, batch);
 }
 
 }  // namespace zeta

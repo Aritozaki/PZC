@@ -22,6 +22,7 @@ struct Options {
     double box = 0, rmin = 0, rmax = 0;
     int nr = 0, nphi = 0;
     bool isosceles = false;
+    zeta::Precision precision = zeta::Precision::Double;
     uint64_t batch = uint64_t(1) << 30;
 };
 
@@ -38,6 +39,7 @@ const char* kUsage =
     "  nr          number of linear radial bins\n"
     "  nphi        number of linear bins in the angle phi, 0 to 180 degrees\n"
     "  isosceles   true: only r1 bin = r2 bin (default false)\n"
+    "  precision   double (default, exact) or single (faster on most GPUs; angle test only)\n"
     "  batch       approximate operations per kernel launch (default 2^30)\n"
     "See parameter.ini in the repository for a commented example.\n";
 
@@ -71,6 +73,17 @@ bool to_bool(const std::string& key, std::string text) {
     throw std::runtime_error("'" + key + "' must be true or false, got: " + text);
 }
 
+zeta::Precision to_precision(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), ::tolower);
+    if (text == "double") return zeta::Precision::Double;
+    if (text == "single") return zeta::Precision::Single;
+    throw std::runtime_error("'precision' must be double or single, got: " + text);
+}
+
+const char* precision_name(zeta::Precision p) {
+    return p == zeta::Precision::Single ? "single" : "double";
+}
+
 void set_option(Options& o, const std::string& key, const std::string& value) {
     if (key == "data") o.data = value;
     else if (key == "randoms") o.randoms = value;
@@ -81,6 +94,7 @@ void set_option(Options& o, const std::string& key, const std::string& value) {
     else if (key == "nr") o.nr = to_count(key, value, 1000);
     else if (key == "nphi") o.nphi = to_count(key, value, zeta::kMaxPhiBins);
     else if (key == "isosceles") o.isosceles = to_bool(key, value);
+    else if (key == "precision") o.precision = to_precision(value);
     else if (key == "batch") {
         const double v = to_number(key, value);
         if (v < 1 || v > 1e15) throw std::runtime_error("'batch' out of range");
@@ -225,8 +239,8 @@ void write_results(const Options& o, const zeta::Binning& b, size_t nd, size_t n
 
     // Fixed-width columns, right-aligned, two spaces apart. Data lines start with
     // two spaces so that they line up with the header's "# ".
-    std::fprintf(out, "# N_data=%zu N_random=%zu box=%.10g isosceles=%s\n", nd, nr, o.box,
-                 o.isosceles ? "yes" : "no");
+    std::fprintf(out, "# N_data=%zu N_random=%zu box=%.10g isosceles=%s precision=%s\n", nd, nr, o.box,
+                 o.isosceles ? "yes" : "no", precision_name(o.precision));
     std::fprintf(out, "# DDD and DDR are counted; DRR and RRR are analytic.\n");
     std::fprintf(out, "# DDR and DRR are summed over the three vertex types. r in the units of the box, phi in degrees.\n");
     std::fprintf(out, "# %10s  %10s  %10s  %10s  %8s  %8s  %14s  %14s  %20s  %20s  %16s\n",
@@ -265,10 +279,11 @@ int main(int argc, char** argv) {
         const std::vector<zeta::Vec3> randoms = read_catalogue(o.randoms);
         if (data.size() < 3) throw std::runtime_error("need at least 3 data points");
         if (randoms.size() < 3) throw std::runtime_error("need at least 3 random points");
-        std::fprintf(stderr, "data: %zu   randoms: %zu   bins: %d\n",
-                     data.size(), randoms.size(), binning.nbins());
+        std::fprintf(stderr, "data: %zu   randoms: %zu   bins: %d   precision: %s\n",
+                     data.size(), randoms.size(), binning.nbins(), precision_name(o.precision));
 
-        const zeta::Counts counts = zeta::count_triplets(binning, data, randoms, o.batch);
+        const zeta::Counts counts =
+            zeta::count_triplets(binning, data, randoms, o.batch, o.precision);
         write_results(o, binning, data.size(), randoms.size(), counts.ddd, counts.ddr);
         std::fprintf(stderr, "wrote %s\n", o.output.c_str());
         return 0;
