@@ -11,12 +11,12 @@
 #include <stdexcept>
 
 #include "count.hpp"
+#include "histogram.hpp"
 
 namespace zeta {
 
 constexpr uint64_t kVertexBlock = 1u << 15;
 constexpr uint64_t kMaxLegs = 1u << 22;  // per neighbour list, about 170 MB
-constexpr int kMaxCopies = 64;
 
 struct CountStep {
     Binning b;
@@ -81,19 +81,6 @@ struct PairStep {
         // Blocks of threads use different histogram copies to limit contention.
         Accumulate acc{hist + ((i / 256) % copies) * b.nbins()};
         pair_leg(b, a, s0 + i, other, start, same, acc);
-    }
-};
-
-struct Histogram {
-    int copies, nbins;
-    Array<unsigned long long> data;
-    Histogram(int copies_, int nbins_)
-        : copies(copies_), nbins(nbins_), data(static_cast<size_t>(copies_) * nbins_) {}
-    std::vector<uint64_t> total() const {
-        const std::vector<unsigned long long> all = data.to_host();
-        std::vector<uint64_t> sum(nbins, 0);
-        for (size_t n = 0; n < all.size(); ++n) sum[n % nbins] += all[n];
-        return sum;
     }
 };
 

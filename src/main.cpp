@@ -11,9 +11,15 @@
 #include <string>
 #include <vector>
 
+#include "cli.hpp"
 #include "count.hpp"
 
 namespace {
+
+using zeta::cli::read_catalogue;
+using zeta::cli::to_bool;
+using zeta::cli::to_count;
+using zeta::cli::to_number;
 
 const double kPi = std::acos(-1.0);
 
@@ -42,36 +48,6 @@ const char* kUsage =
     "  precision   double (default, exact) or single (faster on most GPUs; angle test only)\n"
     "  batch       approximate operations per kernel launch (default 2^30)\n"
     "See parameter.ini in the repository for a commented example.\n";
-
-std::string trim(const std::string& text) {
-    const size_t a = text.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return "";
-    return text.substr(a, text.find_last_not_of(" \t\r\n") - a + 1);
-}
-
-double to_number(const std::string& key, const std::string& text) {
-    char* end = nullptr;
-    const double v = std::strtod(text.c_str(), &end);
-    if (text.empty() || *end != '\0' || !std::isfinite(v)) {
-        throw std::runtime_error("bad value for '" + key + "': " + text);
-    }
-    return v;
-}
-
-int to_count(const std::string& key, const std::string& text, int max) {
-    const double v = to_number(key, text);
-    if (v < 1 || v > max || v != std::floor(v)) {
-        throw std::runtime_error("'" + key + "' must be an integer in [1, " + std::to_string(max) + "]");
-    }
-    return static_cast<int>(v);
-}
-
-bool to_bool(const std::string& key, std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), ::tolower);
-    if (text == "true" || text == "yes" || text == "1" || text == "on") return true;
-    if (text == "false" || text == "no" || text == "0" || text == "off") return false;
-    throw std::runtime_error("'" + key + "' must be true or false, got: " + text);
-}
 
 zeta::Precision to_precision(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), ::tolower);
@@ -104,66 +80,11 @@ void set_option(Options& o, const std::string& key, const std::string& value) {
     }
 }
 
-// key = value lines; '#' or ';' starts a comment; keys are case-insensitive.
-void read_ini(Options& o, const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("cannot open " + path);
-    std::vector<std::string> seen;
-    std::string line;
-    for (int number = 1; std::getline(in, line); ++number) {
-        const std::string where = path + ":" + std::to_string(number) + ": ";
-        for (size_t c = 0; c < line.size(); ++c) {
-            if ((line[c] == '#' || line[c] == ';') && (c == 0 || line[c - 1] == ' ' || line[c - 1] == '\t')) {
-                line.erase(c);
-                break;
-            }
-        }
-        line = trim(line);
-        if (line.empty()) continue;
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) throw std::runtime_error(where + "expected 'name = value'");
-        std::string key = trim(line.substr(0, eq));
-        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-        if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
-            throw std::runtime_error(where + "'" + key + "' is set twice");
-        }
-        seen.push_back(key);
-        try {
-            set_option(o, key, trim(line.substr(eq + 1)));
-        } catch (const std::exception& e) {
-            throw std::runtime_error(where + e.what());
-        }
-    }
-}
-
 Options parse(int argc, char** argv) {
     Options o;
-    std::string ini;
-    std::vector<std::pair<std::string, std::string>> flags;
-    for (int a = 1; a < argc; ++a) {
-        const std::string f = argv[a];
-        if (f == "--help" || f == "-h") { std::fputs(kUsage, stdout); std::exit(0); }
-        if (f.compare(0, 2, "--") != 0) {
-            if (!ini.empty()) throw std::runtime_error("more than one parameter file given");
-            ini = f;
-        } else if (f == "--isosceles") {
-            // Either a bare switch or followed by a value such as "false".
-            std::string value = "true";
-            if (a + 1 < argc) {
-                std::string next = argv[a + 1];
-                std::transform(next.begin(), next.end(), next.begin(), ::tolower);
-                for (const char* word : {"true", "false", "yes", "no", "on", "off", "1", "0"}) {
-                    if (next == word) { value = argv[++a]; break; }
-                }
-            }
-            flags.emplace_back("isosceles", value);
-        } else {
-            if (a + 1 >= argc) throw std::runtime_error("missing value for " + f);
-            flags.emplace_back(f.substr(2), argv[++a]);
-        }
-    }
-    if (!ini.empty()) read_ini(o, ini);
-    for (const auto& kv : flags) set_option(o, kv.first, kv.second);
+    zeta::cli::parse_arguments(argc, argv, kUsage, {"isosceles"}, [&](const std::string& key, const std::string& value) {
+        set_option(o, key, value);
+    });
 
     if (o.data.empty() || o.randoms.empty()) throw std::runtime_error("'data' and 'randoms' are required");
     if (!(o.box > 0)) throw std::runtime_error("'box' must be positive");
@@ -173,25 +94,6 @@ Options parse(int argc, char** argv) {
     if (o.nr < 1) throw std::runtime_error("'nr' is required");
     if (o.nphi < 1) throw std::runtime_error("'nphi' is required");
     return o;
-}
-
-std::vector<zeta::Vec3> read_catalogue(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("cannot open " + path);
-    std::vector<zeta::Vec3> points;
-    std::string line;
-    for (size_t number = 1; std::getline(in, line); ++number) {
-        std::replace(line.begin(), line.end(), ',', ' ');
-        const size_t start = line.find_first_not_of(" \t\r");
-        if (start == std::string::npos || line[start] == '#') continue;
-        std::istringstream row(line);
-        zeta::Vec3 p;
-        if (!(row >> p.x >> p.y >> p.z) || !std::isfinite(p.x + p.y + p.z)) {
-            throw std::runtime_error(path + ": bad line " + std::to_string(number));
-        }
-        points.push_back(p);
-    }
-    return points;
 }
 
 zeta::Binning make_binning(const Options& o) {
