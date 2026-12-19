@@ -175,17 +175,15 @@ same catalogues and uses the same radial binning as `pzc` (minimum-image distanc
 excluded), and the same `parameter.ini` conventions: `name = value` lines, overridden by
 `--name value` flags. The commented template is `parameter_2pcf.ini`.
 
-Counts. DD and RR count every unordered pair once, DR every (data, random) pair. With
-pairs_DD = N_D(N_D-1)/2, pairs_DR = N_D N_R and pairs_RR = N_R(N_R-1)/2, and dd, dr, rr the
-counts divided by those:
+Counts. DD counts every unordered data pair once and DR every (data, random) pair; both are
+counted by brute force in double precision. RR is analytic: for N_R random points in a periodic
+box with rmax <= box/2, the expected number of pairs in a shell is
+pairs_RR · (4π/3)(r_hi³ − r_lo³) / box³, exact because the sphere then stays inside the
+minimum-image cube. With pairs_DD = N_D(N_D-1)/2, pairs_DR = N_D N_R, pairs_RR = N_R(N_R-1)/2,
+and dd, dr, rr the counts divided by those:
 
     ξ = (dd - 2 dr + rr) / rr
 
-The output has fixed-width columns `r_lo r_hi DD DR RR RR_exact xi`. `RR_exact` is the exact
-expectation for N_R random points in a periodic box, pairs_RR times the shell volume over the
-box volume; it is exact for rmax <= box/2 because the sphere then stays inside the
-minimum-image cube. Comparing it with the counted `RR` checks the randoms.
-
-`rr = count` (default) counts RR from the randoms. Its cost grows as N_R^2, so for a large random
-catalogue `rr = analytic` uses `RR_exact` instead and skips that count; the RR column then reads
-`nan`. All distances are tested in double precision, with no approximation.
+The output has fixed-width columns `r_lo r_hi DD DR RR xi`, where `RR` is that exact expectation.
+The exact RR assumes the points fill the whole box, so `box` must be the side of the periodic
+box your catalogues fill; the program warns when a catalogue spans much less than `box`.

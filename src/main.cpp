@@ -179,6 +179,8 @@ int main(int argc, char** argv) {
         const zeta::Binning binning = make_binning(o);
         const std::vector<zeta::Vec3> data = read_catalogue(o.data);
         const std::vector<zeta::Vec3> randoms = read_catalogue(o.randoms);
+        zeta::cli::warn_if_not_filling_box("data", data, o.box);
+        zeta::cli::warn_if_not_filling_box("random", randoms, o.box);
         if (data.size() < 3) throw std::runtime_error("need at least 3 data points");
         if (randoms.size() < 3) throw std::runtime_error("need at least 3 random points");
         std::fprintf(stderr, "data: %zu   randoms: %zu   bins: %d   precision: %s\n",

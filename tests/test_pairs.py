@@ -48,6 +48,11 @@ def run(binary, data, rand, rmin, rmax, nr, batch=2**30, extra=(), expect_ok=Tru
         return np.loadtxt(tmp / "xi.txt", ndmin=2)
 
 
+def exact_rr(lo, hi, nr_points):
+    """Expected RR pairs per bin for uniform points in the periodic box."""
+    return 4 * np.pi / 3 * (hi**3 - lo**3) / BOX**3 * nr_points * (nr_points - 1) / 2
+
+
 def check_counts_and_estimator(binary):
     rng = np.random.default_rng(1)
     centres = rng.uniform(0, BOX, (6, 3))
@@ -59,37 +64,32 @@ def check_counts_and_estimator(binary):
     rand = rng.uniform(-10, BOX + 10, (400, 3))
     D, R = len(data), len(rand)
     for rmin, rmax, nr in [(0, 50, 7), (5, 35, 4), (10, 40, 1)]:
-        dd, dr, rr = reference(data, rand, rmin, rmax, nr)
+        dd, dr, _ = reference(data, rand, rmin, rmax, nr)
         for batch in (37, 2**30):
             t = run(binary, data, rand, rmin, rmax, nr, batch)
-            assert len(t) == nr
+            assert t.shape == (nr, 6)
             assert np.array_equal(t[:, 2], dd), ("DD", t[:, 2], dd)
             assert np.array_equal(t[:, 3], dr), ("DR", t[:, 3], dr)
-            assert np.array_equal(t[:, 4], rr), ("RR", t[:, 4], rr)
             dr_ = (rmax - rmin) / nr
             lo, hi = rmin + dr_ * np.arange(nr), rmin + dr_ * (np.arange(1, nr + 1))
             assert np.allclose(t[:, 0], lo) and np.allclose(t[:, 1], hi)
-            exact = 4 * np.pi / 3 * (hi**3 - lo**3) / BOX**3 * R * (R - 1) / 2
-            assert np.allclose(t[:, 5], exact, rtol=1e-12)
+            rr = exact_rr(lo, hi, R)
+            assert np.allclose(t[:, 4], rr, rtol=1e-12), ("RR", t[:, 4], rr)
             ls = (dd / (D * (D - 1) / 2) - 2 * dr / (D * R) + rr / (R * (R - 1) / 2)) / (rr / (R * (R - 1) / 2))
-            assert np.allclose(t[:, 6], ls, rtol=1e-10, atol=1e-10), ("xi", t[:, 6], ls)
-        # rr = analytic: the RR column is nan and the exact RR replaces it.
-        t = run(binary, data, rand, rmin, rmax, nr, extra=["--rr", "analytic"])
-        assert np.all(np.isnan(t[:, 4])) and np.array_equal(t[:, 2], dd) and np.array_equal(t[:, 3], dr)
-        nat = (dd / (D * (D - 1) / 2) - 2 * dr / (D * R) + exact / (R * (R - 1) / 2)) / (exact / (R * (R - 1) / 2))
-        assert np.allclose(t[:, 6], nat, rtol=1e-10, atol=1e-10)
-        print(f"ok  rmin={rmin} rmax={rmax} nr={nr}: DD, DR, RR exact; Landy-Szalay and analytic RR")
+            assert np.allclose(t[:, 5], ls, rtol=1e-10, atol=1e-10), ("xi", t[:, 5], ls)
+        print(f"ok  rmin={rmin} rmax={rmax} nr={nr}: DD and DR exact; analytic RR and Landy-Szalay xi")
 
 
 def check_uniform(binary):
-    """Uniform points: counted RR must match the exact RR, and xi must be close to 0."""
+    """Uniform points: the analytic RR must match a brute-force RR, and xi must be close to 0."""
     rng = np.random.default_rng(2)
     data, rand = rng.uniform(0, BOX, (900, 3)), rng.uniform(0, BOX, (900, 3))
     t = run(binary, data, rand, 5, 50, 6)
-    ratio = t[:, 4] / t[:, 5]
-    assert np.all(np.abs(ratio - 1) < 0.05), ("RR/RR_exact", ratio)
-    assert np.all(np.abs(t[:, 6]) < 0.08), ("xi", t[:, 6])
-    print(f"ok  uniform points: max |RR/RR_exact - 1| = {np.abs(ratio - 1).max():.4f}, max |xi| = {np.abs(t[:, 6]).max():.4f}")
+    counted = reference(data, rand, 5, 50, 6)[2]
+    ratio = counted / t[:, 4]
+    assert np.all(np.abs(ratio - 1) < 0.05), ("RR counted / analytic", ratio)
+    assert np.all(np.abs(t[:, 5]) < 0.08), ("xi", t[:, 5])
+    print(f"ok  uniform points: max |RR counted/analytic - 1| = {np.abs(ratio - 1).max():.4f}, max |xi| = {np.abs(t[:, 5]).max():.4f}")
 
 
 def check_ini_and_errors(binary):
@@ -101,7 +101,7 @@ def check_ini_and_errors(binary):
         np.savetxt(tmp / "r.txt", rand)
         (tmp / "p.ini").write_text(
             f"# comment\ndata = {tmp}/d.txt   ; trailing comment\nrandoms = {tmp}/r.txt\n"
-            f"output = {tmp}/ini.txt\nbox = {BOX}\nrmin = 5\nrmax = 40\nnr = 6\nRR = count\n")
+            f"output = {tmp}/ini.txt\nbox = {BOX}\nrmin = 5\nrmax = 40\nnr = 6\n")
 
         def go(*args):
             return subprocess.run([str(binary), *map(str, args)], capture_output=True)
@@ -113,7 +113,7 @@ def check_ini_and_errors(binary):
         assert (tmp / "ini.txt").read_text() == (tmp / "flags.txt").read_text()
         assert go(tmp / "p.ini", "--nr", 3, "--out", tmp / "three.txt").returncode == 0
         assert len(np.loadtxt(tmp / "three.txt")) == 3
-        for bad in ("nr = 3\nnr = 4\n", "bogus = 1\n", "box 100\n", "rr = maybe\n"):
+        for bad in ("nr = 3\nnr = 4\n", "bogus = 1\n", "box 100\n", "rr = count\n"):
             (tmp / "bad.ini").write_text(bad)
             assert go(tmp / "bad.ini").returncode != 0, bad
         assert go(tmp / "p.ini", "--rmax", 60).returncode != 0  # rmax > box/2
@@ -123,7 +123,28 @@ def check_ini_and_errors(binary):
     print("ok  parameter file, command-line override, errors and aligned columns")
 
 
+def check_box_warning(binary):
+    """A catalogue that fills only a small part of `box` must produce a warning."""
+    rng = np.random.default_rng(6)
+    small = rng.uniform(0, 0.3 * BOX, (200, 3))
+    full = rng.uniform(0, BOX, (200, 3))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for name, pts in (("small", small), ("full", full)):
+            np.savetxt(tmp / f"{name}.txt", pts)
+        def stderr(d):
+            done = subprocess.run([str(binary), "--data", str(tmp / d), "--randoms", str(tmp / "full.txt"),
+                                   "--box", str(BOX), "--rmin", "5", "--rmax", "40", "--nr", "3",
+                                   "--out", str(tmp / "o.txt")], capture_output=True)
+            assert done.returncode == 0
+            return done.stderr.decode()
+        assert "warning" in stderr("small.txt")
+        assert "warning" not in stderr("full.txt")
+    print("ok  warning when the data fill only part of the box")
+
+
 def main(binary):
+    check_box_warning(binary)
     check_ini_and_errors(binary)
     check_counts_and_estimator(binary)
     check_uniform(binary)

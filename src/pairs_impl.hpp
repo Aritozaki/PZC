@@ -58,7 +58,7 @@ inline std::vector<uint64_t> count_one(const Binning& b, const Array<Vec3>& vert
 }
 
 PairCounts count_pairs(const Binning& b, const std::vector<Vec3>& data,
-                       const std::vector<Vec3>& randoms, bool count_rr, uint64_t batch) {
+                       const std::vector<Vec3>& randoms, uint64_t batch) {
     using Clock = std::chrono::steady_clock;
     auto since = [](Clock::time_point t) {
         return std::chrono::duration<double>(Clock::now() - t).count();
@@ -71,10 +71,7 @@ PairCounts count_pairs(const Binning& b, const std::vector<Vec3>& data,
     t = Clock::now();
     out.dr = count_one(b, d, data.size(), r, randoms.size(), false, batch, "DR");
     const double t_dr = since(t);
-    t = Clock::now();
-    if (count_rr) out.rr = count_one(b, r, randoms.size(), r, randoms.size(), true, batch, "RR");
-    const double t_rr = since(t);
-    std::fprintf(stderr, "time [s]   DD %.1f   DR %.1f   RR %.1f\n", t_dd, t_dr, t_rr);
+    std::fprintf(stderr, "time [s]   DD %.1f   DR %.1f\n", t_dd, t_dr);
     return out;
 }
 

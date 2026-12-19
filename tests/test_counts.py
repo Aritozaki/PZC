@@ -124,7 +124,27 @@ def check_single_precision(binary):
               f"{int((exact[:, 6:8] != fast[:, 6:8]).sum())} of {exact[:, 6:8].size} counts moved a phi bin")
 
 
+def check_box_warning(binary):
+    """A catalogue that fills only a small part of `box` must produce a warning."""
+    rng = np.random.default_rng(6)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        np.savetxt(tmp / "small.txt", rng.uniform(0, 0.3 * BOX, (60, 3)))
+        np.savetxt(tmp / "full.txt", rng.uniform(0, BOX, (60, 3)))
+
+        def stderr(d):
+            done = subprocess.run([str(binary), "--data", str(tmp / d), "--randoms", str(tmp / "full.txt"),
+                                   "--box", str(BOX), "--rmin", "5", "--rmax", "20", "--nr", "2",
+                                   "--nphi", "2", "--out", str(tmp / "o.txt")], capture_output=True)
+            assert done.returncode == 0, done.stderr.decode()
+            return done.stderr.decode()
+        assert "warning" in stderr("small.txt")
+        assert "warning" not in stderr("full.txt")
+    print("ok  warning when the data fill only part of the box")
+
+
 def main(binary):
+    check_box_warning(binary)
     check_ini_and_layout(binary)
     check_single_precision(binary)
     check_analytic_randoms(binary)

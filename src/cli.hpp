@@ -145,5 +145,27 @@ inline std::vector<Vec3> read_catalogue(const std::string& path) {
     return points;
 }
 
+// The exact RR (and RRR, DRR) of a periodic box assumes the points fill the whole box. A
+// catalogue that spans much less than `box` along an axis almost always means a wrong `box`.
+inline void warn_if_not_filling_box(const char* name, const std::vector<Vec3>& points, double box) {
+    if (points.empty()) return;
+    double lo[3] = {points[0].x, points[0].y, points[0].z}, hi[3] = {lo[0], lo[1], lo[2]};
+    for (const Vec3& p : points) {
+        const double c[3] = {p.x, p.y, p.z};
+        for (int a = 0; a < 3; ++a) {
+            lo[a] = std::min(lo[a], c[a]);
+            hi[a] = std::max(hi[a], c[a]);
+        }
+    }
+    const double span[3] = {hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]};
+    if (*std::min_element(span, span + 3) < 0.8 * box) {
+        std::fprintf(stderr,
+                     "warning: the %s catalogue spans only %.6g x %.6g x %.6g, much less than box = %.6g.\n"
+                     "         Is 'box' the side of the periodic box the points fill? The exact (analytic) pair,\n"
+                     "         triplet counts assume they fill it.\n",
+                     name, span[0], span[1], span[2], box);
+    }
+}
+
 }  // namespace cli
 }  // namespace zeta
